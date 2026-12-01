@@ -1339,7 +1339,7 @@ export default function App() {
             <img src="/assets/aistudio/image_46934788.png" alt="Trade Fast Pro Logo" className="w-20 h-20 rounded-2xl shadow-xl border-2 border-emerald-500 object-cover" />
           </div>
           <div className="text-3xl font-extrabold text-[#38bdf8] mb-1">
-            Trade <span className="text-[#10b981]">Fast</span> Pro
+            Fast <span className="text-[#10b981]">Trade</span>
           </div>
           <div className="inline-block bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs px-3 py-1 rounded-full font-semibold mb-4 border border-emerald-500/20">
             Theme Toggle & Cloud Sync • Paper Trading
@@ -1456,7 +1456,7 @@ export default function App() {
             />
             <div>
               <div className="text-xl font-black text-sky-500 dark:text-sky-400 tracking-tight flex items-center gap-2">
-                Trade <span className="text-emerald-500 dark:text-emerald-400">Fast</span> Pro
+                Fast <span className="text-emerald-500 dark:text-emerald-400">Trade</span>
               </div>
               <div className={`text-xs flex items-center gap-2 ${theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>
                 <span className={`font-semibold ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{userData.username}</span> 
