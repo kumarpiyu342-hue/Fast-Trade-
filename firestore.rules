@@ -1,0 +1,15 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Test connection document
+    match /test/connection {
+      allow read, write: if true;
+    }
+
+    // Users collection rules for cloud sync and leaderboard
+    match /users/{userId} {
+      allow read: if true;
+      allow write: if true;
+    }
+  }
+}

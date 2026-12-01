@@ -1,0 +1,33 @@
+{
+  "entities": {
+    "User": {
+      "description": "Trader profile and paper trading state",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 150 },
+        "avatar": { "type": "string", "maxLength": 300 },
+        "cash": { "type": "number" },
+        "netWorth": { "type": "number" },
+        "winRate": { "type": "string", "maxLength": 10 },
+        "holdings": { "type": "object" },
+        "pendingOrders": { "type": "array" },
+        "history": { "type": "array" },
+        "netWorthHistory": { "type": "array" },
+        "badges": { "type": "array" },
+        "stats": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["uid", "username", "email", "cash", "netWorth"]
+    }
+  },
+  "firestore": {
+    "collectionGroups": {
+      "users": {
+        "schema": "User",
+        "read": "isAuthenticated()",
+        "write": "request.auth.uid == resource.id || (resource == null && request.auth.uid == request.resource.data.uid)"
+      }
+    }
+  }
+}

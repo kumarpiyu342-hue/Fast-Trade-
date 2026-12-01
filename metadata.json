@@ -1,0 +1,8 @@
+{
+  "name": "Trade Fast ",
+  "description": "Professional paper trading and learning platform with live candlestick charts, stop-loss, take-profit, and portfolio tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
