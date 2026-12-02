@@ -15,7 +15,7 @@ export default defineConfig(() => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
-          name: 'Trade Fast Pro',
+          name: 'Trade Fast',
           short_name: 'TradeFast',
           description: 'Professional paper trading and learning platform with live candlestick charts, stop-loss, take-profit, and portfolio tracking.',
           theme_color: '#090d16',

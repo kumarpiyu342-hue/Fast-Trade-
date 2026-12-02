@@ -12,6 +12,7 @@
         "winRate": { "type": "string", "maxLength": 10 },
         "holdings": { "type": "object" },
         "pendingOrders": { "type": "array" },
+        "priceAlerts": { "type": "array" },
         "history": { "type": "array" },
         "netWorthHistory": { "type": "array" },
         "badges": { "type": "array" },

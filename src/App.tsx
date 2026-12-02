@@ -7,7 +7,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   TrendingUp, TrendingDown, DollarSign, Wallet, ShieldCheck, 
   RotateCcw, LogOut, BarChart2, Activity, Play, Award, HelpCircle, 
-  Sparkles, CheckCircle2, AlertTriangle, ArrowUpRight, ArrowDownRight, Layers, Clock, Zap, Newspaper, LineChart, PieChart as PieIcon, Target, BookOpen, Trophy, Home, Cloud, Award as AwardIcon, Users, Sun, Moon
+  Sparkles, CheckCircle2, AlertTriangle, ArrowUpRight, ArrowDownRight, Layers, Clock, Zap, Newspaper, LineChart, PieChart as PieIcon, Target, BookOpen, Trophy, Home, Cloud, Award as AwardIcon, Users, Sun, Moon, Bell, BellRing, Trash2, X
 } from 'lucide-react';
 
 import { initializeApp } from 'firebase/app';
@@ -18,6 +18,52 @@ import firebaseConfig from '../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || []
+    },
+    operationType,
+    path
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+}
 
 interface Candle {
   o: number;
@@ -54,6 +100,18 @@ interface PendingOrder {
   time: string;
 }
 
+interface PriceAlert {
+  id: string;
+  symbol: string;
+  targetPrice: number;
+  condition: 'ABOVE' | 'BELOW';
+  triggered: boolean;
+  acknowledged?: boolean;
+  triggeredAt?: string;
+  triggeredPrice?: number;
+  createdAt: string;
+}
+
 interface TradeHistoryItem {
   id: string;
   time: string;
@@ -85,6 +143,7 @@ interface UserData {
   cash: number;
   holdings: Record<string, Holding>;
   pendingOrders: PendingOrder[];
+  priceAlerts?: PriceAlert[];
   history: TradeHistoryItem[];
   netWorthHistory: NetWorthPoint[];
   badges: Badge[];
@@ -278,6 +337,96 @@ export default function App() {
   const [newSymbolInput, setNewSymbolInput] = useState('');
   const [newNameInput, setNewNameInput] = useState('');
   const [newPriceInput, setNewPriceInput] = useState('100.00');
+  const [showAlertModal, setShowAlertModal] = useState(false);
+  const [alertSymbol, setAlertSymbol] = useState('AAPL');
+  const [alertTargetInput, setAlertTargetInput] = useState('');
+  const [alertCondition, setAlertCondition] = useState<'ABOVE' | 'BELOW'>('ABOVE');
+  const triggeredAlertIdsRef = useRef<Set<string>>(new Set());
+
+  const openAlertModalForStock = (symbol: string) => {
+    const st = stocks.find(s => s.symbol === symbol) || stocks[0];
+    setAlertSymbol(st.symbol);
+    const suggestedPrice = +(st.price * 1.02).toFixed(2);
+    setAlertTargetInput(suggestedPrice.toFixed(2));
+    setAlertCondition('ABOVE');
+    setShowAlertModal(true);
+  };
+
+  const handleAlertTargetChange = (val: string) => {
+    setAlertTargetInput(val);
+    const num = parseFloat(val);
+    const st = stocks.find(s => s.symbol === alertSymbol);
+    if (st && !isNaN(num)) {
+      setAlertCondition(num >= st.price ? 'ABOVE' : 'BELOW');
+    }
+  };
+
+  const handleAddPriceAlert = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userData) return;
+    const targetPrice = parseFloat(alertTargetInput);
+    if (isNaN(targetPrice) || targetPrice <= 0) {
+      addToast('⚠️ Kripya valid target price daalein!', '#ef4444');
+      return;
+    }
+
+    const newAlert: PriceAlert = {
+      id: 'alert_' + Math.random().toString(36).substring(2, 9),
+      symbol: alertSymbol,
+      targetPrice: +targetPrice.toFixed(2),
+      condition: alertCondition,
+      triggered: false,
+      acknowledged: false,
+      createdAt: new Date().toLocaleTimeString()
+    };
+
+    setUserData(prev => prev ? {
+      ...prev,
+      priceAlerts: [newAlert, ...(prev.priceAlerts || [])]
+    } : prev);
+
+    setShowAlertModal(false);
+    addToast(
+      `🔔 Price Alert set for <strong>${alertSymbol}</strong> (${alertCondition === 'ABOVE' ? '≥' : '≤'} $${targetPrice.toFixed(2)})`,
+      '#38bdf8'
+    );
+  };
+
+  const dismissAlertHighlight = (id: string) => {
+    setUserData(prev => prev ? {
+      ...prev,
+      priceAlerts: (prev.priceAlerts || []).map(a => a.id === id ? { ...a, acknowledged: true } : a)
+    } : prev);
+  };
+
+  const dismissSymbolHighlights = (symbol: string) => {
+    setUserData(prev => prev ? {
+      ...prev,
+      priceAlerts: (prev.priceAlerts || []).map(a =>
+        a.symbol === symbol && a.triggered ? { ...a, acknowledged: true } : a
+      )
+    } : prev);
+  };
+
+  const rearmPriceAlert = (id: string) => {
+    triggeredAlertIdsRef.current.delete(id);
+    setUserData(prev => prev ? {
+      ...prev,
+      priceAlerts: (prev.priceAlerts || []).map(a =>
+        a.id === id ? { ...a, triggered: false, acknowledged: false, triggeredAt: undefined, triggeredPrice: undefined } : a
+      )
+    } : prev);
+    addToast('🔔 Price alert re-armed and watching again.', '#38bdf8');
+  };
+
+  const deletePriceAlert = (id: string) => {
+    triggeredAlertIdsRef.current.delete(id);
+    setUserData(prev => prev ? {
+      ...prev,
+      priceAlerts: (prev.priceAlerts || []).filter(a => a.id !== id)
+    } : prev);
+    addToast('🗑️ Price alert removed.', '#94a3b8');
+  };
 
   const handleAddCompany = (e: React.FormEvent) => {
     e.preventDefault();
@@ -345,40 +494,46 @@ export default function App() {
       if (user) {
         setFirebaseUser(user);
         const userRef = doc(db, 'users', user.uid);
-        const snap = await getDoc(userRef);
-        const timeStr = new Date().toLocaleTimeString();
+        try {
+          const snap = await getDoc(userRef);
+          const timeStr = new Date().toLocaleTimeString();
 
-        if (snap.exists()) {
-          const data = snap.data() as UserData;
-          setUserData({
-            uid: user.uid,
-            username: data.username || user.displayName || 'Trader',
-            email: data.email || user.email || 'trader@gmail.com',
-            avatar: data.avatar || user.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop',
-            cash: data.cash ?? 1000,
-            holdings: data.holdings || {},
-            pendingOrders: data.pendingOrders || [],
-            history: data.history || [],
-            netWorthHistory: data.netWorthHistory || [{ time: timeStr, value: data.cash ?? 1000 }],
-            badges: data.badges || INITIAL_BADGES,
-            stats: data.stats || { wins: 0, totalClosed: 0, winStreak: 0 }
-          });
-        } else {
-          const newUser: UserData = {
-            uid: user.uid,
-            username: user.displayName || 'Trader',
-            email: user.email || 'trader@gmail.com',
-            avatar: user.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop',
-            cash: 1000.00,
-            holdings: {},
-            pendingOrders: [],
-            history: [],
-            netWorthHistory: [{ time: timeStr, value: 1000.00 }],
-            badges: INITIAL_BADGES,
-            stats: { wins: 0, totalClosed: 0, winStreak: 0 }
-          };
-          await setDoc(userRef, newUser);
-          setUserData(newUser);
+          if (snap.exists()) {
+            const data = snap.data() as UserData;
+            setUserData({
+              uid: user.uid,
+              username: data.username || user.displayName || 'Trader',
+              email: data.email || user.email || 'trader@gmail.com',
+              avatar: data.avatar || user.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop',
+              cash: data.cash ?? 1000,
+              holdings: data.holdings || {},
+              pendingOrders: data.pendingOrders || [],
+              priceAlerts: data.priceAlerts || [],
+              history: data.history || [],
+              netWorthHistory: data.netWorthHistory || [{ time: timeStr, value: data.cash ?? 1000 }],
+              badges: data.badges || INITIAL_BADGES,
+              stats: data.stats || { wins: 0, totalClosed: 0, winStreak: 0 }
+            });
+          } else {
+            const newUser: UserData = {
+              uid: user.uid,
+              username: user.displayName || 'Trader',
+              email: user.email || 'trader@gmail.com',
+              avatar: user.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop',
+              cash: 1000.00,
+              holdings: {},
+              pendingOrders: [],
+              priceAlerts: [],
+              history: [],
+              netWorthHistory: [{ time: timeStr, value: 1000.00 }],
+              badges: INITIAL_BADGES,
+              stats: { wins: 0, totalClosed: 0, winStreak: 0 }
+            };
+            await setDoc(userRef, newUser);
+            setUserData(newUser);
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
         }
       } else {
         setFirebaseUser(null);
@@ -420,7 +575,7 @@ export default function App() {
       });
       setLeaderboardUsers(list);
     }, (error) => {
-      console.error("Leaderboard fetch error:", error);
+      handleFirestoreError(error, OperationType.LIST, 'users');
     });
 
     return () => unsubscribe();
@@ -449,7 +604,7 @@ export default function App() {
       setCloudSynced(true);
       setTimeout(() => setCloudSynced(false), 2000);
     }).catch(err => {
-      console.error("Firestore sync error:", err);
+      handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
     });
   }, [userData, firebaseUser, stocks]);
 
@@ -489,6 +644,7 @@ export default function App() {
         cash: 1000.00,
         holdings: {},
         pendingOrders: [],
+        priceAlerts: [],
         history: [],
         netWorthHistory: [{ time: timeStr, value: 1000.00 }],
         badges: INITIAL_BADGES,
@@ -515,6 +671,7 @@ export default function App() {
       cash: 1000.00,
       holdings: {},
       pendingOrders: [],
+      priceAlerts: [],
       history: [],
       netWorthHistory: [{ time: timeStr, value: 1000.00 }],
       badges: INITIAL_BADGES,
@@ -535,12 +692,14 @@ export default function App() {
   const resetAccount = () => {
     if (window.confirm('Account ko fir se $1,000 par reset karein?')) {
       if (!userData) return;
+      triggeredAlertIdsRef.current.clear();
       const timeStr = new Date().toLocaleTimeString();
       setUserData({
         ...userData,
         cash: 1000.00,
         holdings: {},
         pendingOrders: [],
+        priceAlerts: [],
         history: [],
         netWorthHistory: [{ time: timeStr, value: 1000.00 }],
         badges: INITIAL_BADGES,
@@ -768,8 +927,50 @@ export default function App() {
     return () => clearInterval(interval);
   }, [userData]);
 
+  // Price Alerts Monitoring Engine
+  useEffect(() => {
+    if (!userData?.priceAlerts || userData.priceAlerts.length === 0) return;
+
+    let hasChanges = false;
+    const nowTime = new Date().toLocaleTimeString();
+
+    const updatedAlerts = userData.priceAlerts.map(alert => {
+      if (alert.triggered) return alert;
+      const stock = stocks.find(s => s.symbol === alert.symbol);
+      if (!stock) return alert;
+
+      const hit = alert.condition === 'ABOVE'
+        ? stock.price >= alert.targetPrice
+        : stock.price <= alert.targetPrice;
+
+      if (hit) {
+        hasChanges = true;
+        if (!triggeredAlertIdsRef.current.has(alert.id)) {
+          triggeredAlertIdsRef.current.add(alert.id);
+          addToast(
+            `🔔 <strong>Price Alert Hit!</strong> ${stock.symbol} reached <strong>$${stock.price.toFixed(2)}</strong> (${alert.condition === 'ABOVE' ? '≥' : '≤'} $${alert.targetPrice.toFixed(2)})`,
+            '#f59e0b'
+          );
+        }
+        return {
+          ...alert,
+          triggered: true,
+          acknowledged: false,
+          triggeredAt: nowTime,
+          triggeredPrice: stock.price
+        };
+      }
+      return alert;
+    });
+
+    if (hasChanges) {
+      setUserData(prev => prev ? { ...prev, priceAlerts: updatedAlerts } : prev);
+    }
+  }, [stocks, userData]);
+
   const activeStock = stocks.find(s => s.symbol === selectedSymbol) || stocks[0];
   const activeHolding = userData?.holdings?.[selectedSymbol] || null;
+  const userPriceAlerts = userData?.priceAlerts;
 
   // Candlestick Chart effect
   useEffect(() => {
@@ -783,10 +984,12 @@ export default function App() {
     canvas.height = showRsi ? 240 : 320;
 
     const candles = activeStock.candles;
+    const stockAlerts = (userPriceAlerts || []).filter(a => a.symbol === activeStock.symbol && !a.triggered);
     let allVals = candles.flatMap(c => [c.h, c.l]);
     if (activeHolding?.sl) allVals.push(activeHolding.sl);
     if (activeHolding?.tp) allVals.push(activeHolding.tp);
     if (activeHolding?.avgPrice) allVals.push(activeHolding.avgPrice);
+    stockAlerts.forEach(a => allVals.push(a.targetPrice));
 
     const min = Math.min(...allVals) * 0.995;
     const max = Math.max(...allVals) * 1.005;
@@ -870,7 +1073,10 @@ export default function App() {
       if (activeHolding.tp) drawHLine(activeHolding.tp, '#10b981', 'TARGET');
       if (activeHolding.sl) drawHLine(activeHolding.sl, '#ef4444', 'SL');
     }
-  }, [activeStock, chartMode, activeHolding, showRsi, activePage, theme]);
+    stockAlerts.forEach(a => {
+      drawHLine(a.targetPrice, '#f59e0b', `ALERT ${a.condition === 'ABOVE' ? '≥' : '≤'}`);
+    });
+  }, [activeStock, chartMode, activeHolding, userPriceAlerts, showRsi, activePage, theme]);
 
   // RSI Subchart effect
   useEffect(() => {
@@ -1336,10 +1542,10 @@ export default function App() {
             </button>
           </div>
           <div className="flex justify-center mb-3">
-            <img src="/assets/aistudio/image_46934788.png" alt="Trade Fast Pro Logo" className="w-20 h-20 rounded-2xl shadow-xl border-2 border-emerald-500 object-cover" />
+            <img src="/assets/aistudio/image_46934788.png" alt="Trade Fast Logo" className="w-20 h-20 rounded-2xl shadow-xl border-2 border-emerald-500 object-cover" />
           </div>
           <div className="text-3xl font-extrabold text-[#38bdf8] mb-1">
-            Fast <span className="text-[#10b981]">Trade</span>
+            Trade <span className="text-[#10b981]">Fast</span>
           </div>
           <div className="inline-block bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs px-3 py-1 rounded-full font-semibold mb-4 border border-emerald-500/20">
             Theme Toggle & Cloud Sync • Paper Trading
@@ -1451,12 +1657,12 @@ export default function App() {
           <div className="flex items-center gap-3">
             <img 
               src="/assets/aistudio/image_46934788.png" 
-              alt="Trade Fast Pro Logo" 
+              alt="Trade Fast Logo" 
               className="w-11 h-11 rounded-xl border-2 border-emerald-500 object-cover shadow-md shadow-emerald-500/20"
             />
             <div>
               <div className="text-xl font-black text-sky-500 dark:text-sky-400 tracking-tight flex items-center gap-2">
-                Fast <span className="text-emerald-500 dark:text-emerald-400">Trade</span>
+                Trade <span className="text-emerald-500 dark:text-emerald-400">Fast</span>
               </div>
               <div className={`text-xs flex items-center gap-2 ${theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>
                 <span className={`font-semibold ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{userData.username}</span> 
@@ -1558,7 +1764,7 @@ export default function App() {
         <div className={`border px-4 py-2.5 rounded-xl text-xs mb-4 flex justify-between items-center flex-wrap gap-2 ${
           theme === 'dark' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-emerald-50 border-emerald-500/30 text-emerald-800'
         }`}>
-          <span>🌿 <strong>Trade Fast Pro:</strong> Theme toggle enabled. Switch between Dark and Light mode instantly!</span>
+          <span>🌿 <strong>Trade Fast:</strong> Theme toggle enabled. Switch between Dark and Light mode instantly!</span>
           <span className="font-semibold flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Global Rank: #{currentUserRank}
           </span>
@@ -1601,40 +1807,122 @@ export default function App() {
                   <div className="text-sm font-bold flex items-center gap-2 text-sky-500 dark:text-sky-400">
                     <BarChart2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400" /> Select Market
                   </div>
-                  <div className={`text-xs font-semibold ${activeDiff >= 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-red-500 dark:text-red-400'}`}>
-                    {activeDiff >= 0 ? '▲' : '▼'} ${activeStock.price.toFixed(2)} ({activePct}%)
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      onClick={() => openAlertModalForStock(activeStock.symbol)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                        theme === 'dark'
+                          ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                          : 'bg-amber-50 hover:bg-amber-100 border-amber-500/40 text-amber-700'
+                      }`}
+                    >
+                      <Bell className="w-3.5 h-3.5" /> Set Price Alert
+                    </button>
+                    <div className={`text-xs font-semibold ${activeDiff >= 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-red-500 dark:text-red-400'}`}>
+                      {activeDiff >= 0 ? '▲' : '▼'} ${activeStock.price.toFixed(2)} ({activePct}%)
+                    </div>
                   </div>
                 </div>
 
                 {/* Stock Chips */}
-                <div className="flex gap-2 overflow-x-auto pb-2 mb-3 scrollbar-thin">
+                <div className="flex gap-2.5 overflow-x-auto pb-2 mb-3 pt-1 px-0.5 scrollbar-thin">
                   {stocks.map(s => {
                     const diff = s.price - s.open;
                     const pct = ((diff / s.open) * 100).toFixed(2);
                     const isSelected = s.symbol === activeStock.symbol;
+                    const stockAlerts = (userData.priceAlerts || []).filter(a => a.symbol === s.symbol);
+                    const activeAlerts = stockAlerts.filter(a => !a.triggered);
+                    const triggeredHighlights = stockAlerts.filter(a => a.triggered && !a.acknowledged);
+                    const isAlertHighlighted = triggeredHighlights.length > 0;
+
                     return (
-                      <button
+                      <div
                         key={s.symbol}
+                        role="button"
+                        tabIndex={0}
                         onClick={() => {
                           setSelectedSymbol(s.symbol);
                           setSlInput('');
                           setTpInput('');
                           setLimitPriceInput(s.price.toFixed(2));
                         }}
-                        className={`min-w-[130px] p-2.5 rounded-xl border text-left cursor-pointer transition ${
-                          isSelected 
-                            ? 'border-emerald-500 bg-emerald-500/15 shadow-sm' 
-                            : theme === 'dark' ? 'border-emerald-500/20 bg-[#050b14] hover:border-emerald-500/50' : 'border-emerald-500/30 bg-slate-50 hover:border-emerald-500/60'
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedSymbol(s.symbol);
+                            setSlInput('');
+                            setTpInput('');
+                            setLimitPriceInput(s.price.toFixed(2));
+                          }
+                        }}
+                        className={`relative min-w-[148px] p-2.5 rounded-xl border text-left cursor-pointer transition select-none ${
+                          isAlertHighlighted
+                            ? 'border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/80 shadow-lg shadow-amber-500/25'
+                            : isSelected
+                              ? 'border-emerald-500 bg-emerald-500/15 shadow-sm'
+                              : theme === 'dark'
+                                ? 'border-emerald-500/20 bg-[#050b14] hover:border-emerald-500/50'
+                                : 'border-emerald-500/30 bg-slate-50 hover:border-emerald-500/60'
                         }`}
                       >
-                        <div className={`font-bold text-xs ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{s.symbol}</div>
+                        <div className="flex items-start justify-between gap-1">
+                          <div className={`font-bold text-xs flex items-center gap-1 ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                            {s.symbol}
+                            {isAlertHighlighted && (
+                              <span className="inline-block w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            title={`Set Price Alert for ${s.symbol}`}
+                            onClick={e => {
+                              e.stopPropagation();
+                              openAlertModalForStock(s.symbol);
+                            }}
+                            className={`p-1 rounded-md transition cursor-pointer ${
+                              isAlertHighlighted
+                                ? 'bg-amber-400 text-slate-950 animate-bounce'
+                                : activeAlerts.length > 0
+                                  ? 'bg-sky-500/20 text-sky-400 hover:bg-sky-500/30'
+                                  : theme === 'dark'
+                                    ? 'text-slate-500 hover:text-amber-300 hover:bg-white/5'
+                                    : 'text-slate-400 hover:text-amber-600 hover:bg-slate-200/70'
+                            }`}
+                          >
+                            {isAlertHighlighted ? <BellRing className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+
                         <div className={`text-xs mt-1 ${theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
                           ${s.price.toFixed(2)}
                           <span className={`block text-[10px] ${diff >= 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-red-500 dark:text-red-400'}`}>
                             {diff >= 0 ? '+' : ''}{pct}%
                           </span>
                         </div>
-                      </button>
+
+                        {isAlertHighlighted ? (
+                          <div className="mt-1.5 flex items-center justify-between gap-1 bg-amber-400/20 border border-amber-400/50 rounded-md px-1.5 py-0.5">
+                            <span className="text-[9px] font-extrabold text-amber-500 dark:text-amber-300 truncate">
+                              🔔 HIT ${triggeredHighlights[0].targetPrice.toFixed(2)}
+                            </span>
+                            <button
+                              type="button"
+                              title="Dismiss highlight"
+                              onClick={e => {
+                                e.stopPropagation();
+                                dismissSymbolHighlights(s.symbol);
+                              }}
+                              className="text-amber-500 dark:text-amber-300 hover:opacity-70 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : activeAlerts.length > 0 ? (
+                          <div className="mt-1.5 text-[9px] font-semibold text-sky-500 dark:text-sky-400 truncate">
+                            🔔 {activeAlerts.length} alert{activeAlerts.length > 1 ? 's' : ''} ({activeAlerts[0].condition === 'ABOVE' ? '≥' : '≤'} ${activeAlerts[0].targetPrice.toFixed(2)})
+                          </div>
+                        ) : null}
+                      </div>
                     );
                   })}
                   <button
@@ -1697,6 +1985,7 @@ export default function App() {
                       <span><strong className="text-sky-500 dark:text-sky-400">---</strong> Avg Buy</span>
                       <span><strong className="text-emerald-500 dark:text-emerald-400">---</strong> Target</span>
                       <span><strong className="text-red-500 dark:text-red-400">---</strong> Stop-Loss</span>
+                      <span><strong className="text-amber-500 dark:text-amber-400">---</strong> Price Alert</span>
                     </div>
                     <canvas ref={canvasRef} className={`w-full rounded-xl border block mb-2 ${theme === 'dark' ? 'bg-[#050b14] border-emerald-500/25' : 'bg-slate-50 border-emerald-500/30'}`} />
                     
@@ -1777,7 +2066,7 @@ export default function App() {
               </div>
 
               {/* Pending Orders Panel */}
-              <div className={`${cardBg} border rounded-2xl p-4`}>
+              <div className={`${cardBg} border rounded-2xl p-4 mb-4`}>
                 <div className="text-sm font-bold mb-3 flex items-center gap-2 text-sky-500 dark:text-sky-400">
                   <Target className="w-4 h-4 text-sky-500 dark:text-sky-400" /> Pending Limit Orders
                 </div>
@@ -1819,6 +2108,112 @@ export default function App() {
                   ) : (
                     <div className={`text-center py-5 text-xs ${theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>
                       Koi pending limit order nahi hai. Limit order set karke automatic execution test karein!
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Price Alerts Panel */}
+              <div className={`${cardBg} border rounded-2xl p-4`}>
+                <div className="flex justify-between items-center flex-wrap gap-2 mb-3">
+                  <div className="text-sm font-bold flex items-center gap-2 text-amber-500 dark:text-amber-400">
+                    <Bell className="w-4 h-4 text-amber-500 dark:text-amber-400" /> Price Alerts
+                  </div>
+                  <button
+                    onClick={() => openAlertModalForStock(activeStock.symbol)}
+                    className="px-3 py-1 bg-gradient-to-r from-blue-600 to-emerald-600 hover:opacity-90 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1"
+                  >
+                    + New Alert
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  {userData.priceAlerts && userData.priceAlerts.length > 0 ? (
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className={`border-b ${theme === 'dark' ? 'border-emerald-500/25 text-slate-400' : 'border-emerald-500/30 text-slate-600'}`}>
+                          <th className="py-2 px-2">Stock</th>
+                          <th className="py-2 px-2">Condition</th>
+                          <th className="py-2 px-2">Target Price</th>
+                          <th className="py-2 px-2">Current LTP</th>
+                          <th className="py-2 px-2">Status</th>
+                          <th className="py-2 px-2">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {userData.priceAlerts.map(alert => {
+                          const st = stocks.find(s => s.symbol === alert.symbol);
+                          const isHighlighted = alert.triggered && !alert.acknowledged;
+                          return (
+                            <tr
+                              key={alert.id}
+                              className={`border-b transition ${
+                                isHighlighted
+                                  ? 'bg-amber-500/15 border-amber-400/40'
+                                  : theme === 'dark' ? 'border-emerald-500/10' : 'border-emerald-500/20'
+                              }`}
+                            >
+                              <td className={`py-2.5 px-2 font-bold ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>{alert.symbol}</td>
+                              <td className="py-2.5 px-2">
+                                <span className={`font-semibold ${alert.condition === 'ABOVE' ? 'text-emerald-500 dark:text-emerald-400' : 'text-red-500 dark:text-red-400'}`}>
+                                  {alert.condition === 'ABOVE' ? '▲ Rises Above (≥)' : '▼ Drops Below (≤)'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-2 font-bold text-amber-500 dark:text-amber-400">${alert.targetPrice.toFixed(2)}</td>
+                              <td className={`py-2.5 px-2 ${theme === 'dark' ? 'text-slate-200' : 'text-slate-700'}`}>
+                                {st ? `$${st.price.toFixed(2)}` : '-'}
+                              </td>
+                              <td className="py-2.5 px-2">
+                                {alert.triggered ? (
+                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                    isHighlighted
+                                      ? 'bg-amber-400 text-slate-950 animate-pulse'
+                                      : theme === 'dark' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-700'
+                                  }`}>
+                                    {isHighlighted ? `🔔 HIT @ $${(alert.triggeredPrice ?? alert.targetPrice).toFixed(2)}` : `✅ Hit (${alert.triggeredAt})`}
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/20 text-sky-500 dark:text-sky-300">
+                                    👀 Watching
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-2 flex items-center gap-1.5">
+                                {isHighlighted && (
+                                  <button
+                                    onClick={() => dismissAlertHighlight(alert.id)}
+                                    className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-500 dark:text-amber-300 cursor-pointer transition"
+                                  >
+                                    Dismiss
+                                  </button>
+                                )}
+                                {alert.triggered && (
+                                  <button
+                                    onClick={() => rearmPriceAlert(alert.id)}
+                                    className={`px-2 py-1 border rounded-lg text-[11px] cursor-pointer transition ${
+                                      theme === 'dark' ? 'bg-[#050b14] hover:bg-[#11223b] border-sky-500/30 text-sky-400' : 'bg-slate-100 hover:bg-slate-200 border-sky-500/40 text-sky-700'
+                                    }`}
+                                  >
+                                    Re-arm
+                                  </button>
+                                )}
+                                <button
+                                  onClick={() => deletePriceAlert(alert.id)}
+                                  title="Delete alert"
+                                  className={`p-1 border rounded-lg cursor-pointer transition ${
+                                    theme === 'dark' ? 'bg-[#050b14] hover:bg-[#11223b] border-red-500/30 text-red-400 hover:text-white' : 'bg-slate-100 hover:bg-slate-200 border-red-500/40 text-red-600'
+                                  }`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <div className={`text-center py-5 text-xs ${theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>
+                      Koi price alert set nahi hai. Kisi bhi stock card ke 🔔 icon ya "+ New Alert" par click karke alert lagayein!
                     </div>
                   )}
                 </div>
@@ -2251,6 +2646,138 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Set Price Alert Modal */}
+      {showAlertModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className={`border rounded-2xl max-w-md w-full p-6 shadow-2xl ${theme === 'dark' ? 'bg-[#0b1728] border-amber-500/40 text-white' : 'bg-white border-amber-500/40 text-slate-900'}`}>
+            <div className="text-base font-bold mb-3 flex items-center justify-between">
+              <span className="flex items-center gap-2 text-amber-500 dark:text-amber-400">
+                <Bell className="w-5 h-5" /> Set Stock Price Alert
+              </span>
+              <button
+                onClick={() => setShowAlertModal(false)}
+                className={`text-xs px-2.5 py-1 rounded-lg border cursor-pointer ${theme === 'dark' ? 'bg-[#050b14] border-emerald-500/30 text-slate-300' : 'bg-slate-100 border-slate-300 text-slate-700'}`}
+              >
+                ✕ Close
+              </button>
+            </div>
+            <form onSubmit={handleAddPriceAlert} className="space-y-3">
+              <div>
+                <label className={`text-[11px] block mb-1 ${theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>Select Stock</label>
+                <select
+                  value={alertSymbol}
+                  onChange={e => {
+                    const sym = e.target.value;
+                    setAlertSymbol(sym);
+                    const st = stocks.find(s => s.symbol === sym);
+                    if (st) {
+                      const suggested = +(st.price * 1.02).toFixed(2);
+                      setAlertTargetInput(suggested.toFixed(2));
+                      setAlertCondition('ABOVE');
+                    }
+                  }}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${
+                    theme === 'dark' ? 'border-emerald-500/30 bg-[#050b14] text-white' : 'border-emerald-500/40 bg-slate-50 text-slate-900'
+                  }`}
+                >
+                  {stocks.map(s => (
+                    <option key={s.symbol} value={s.symbol}>
+                      {s.symbol} — {s.name} (${s.price.toFixed(2)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {(() => {
+                const selectedAlertStock = stocks.find(s => s.symbol === alertSymbol);
+                if (!selectedAlertStock) return null;
+                return (
+                  <div className={`px-3 py-2 rounded-xl border text-xs flex justify-between items-center ${theme === 'dark' ? 'bg-[#050b14] border-emerald-500/20' : 'bg-slate-50 border-emerald-500/30'}`}>
+                    <span className={theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}>Current Live Price:</span>
+                    <strong className="text-sky-500 dark:text-sky-400">${selectedAlertStock.price.toFixed(2)}</strong>
+                  </div>
+                );
+              })()}
+
+              <div>
+                <label className={`text-[11px] block mb-1 ${theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>Trigger Condition</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAlertCondition('ABOVE')}
+                    className={`py-2 rounded-xl font-bold text-xs cursor-pointer border transition ${
+                      alertCondition === 'ABOVE'
+                        ? 'bg-emerald-500/20 text-emerald-500 dark:text-emerald-300 border-emerald-500'
+                        : theme === 'dark' ? 'bg-[#050b14] text-slate-400 border-emerald-500/20' : 'bg-slate-100 text-slate-600 border-emerald-500/30'
+                    }`}
+                  >
+                    ▲ Rises Above (≥)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAlertCondition('BELOW')}
+                    className={`py-2 rounded-xl font-bold text-xs cursor-pointer border transition ${
+                      alertCondition === 'BELOW'
+                        ? 'bg-red-500/20 text-red-500 dark:text-red-300 border-red-500'
+                        : theme === 'dark' ? 'bg-[#050b14] text-slate-400 border-emerald-500/20' : 'bg-slate-100 text-slate-600 border-emerald-500/30'
+                    }`}
+                  >
+                    ▼ Drops Below (≤)
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between items-center mb-1">
+                  <label className={`text-[11px] ${theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>Target Alert Price ($)</label>
+                  <div className="flex gap-1">
+                    {[-5, -1, 1, 5].map(pct => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => {
+                          const st = stocks.find(s => s.symbol === alertSymbol);
+                          if (!st) return;
+                          const val = +(st.price * (1 + pct / 100)).toFixed(2);
+                          setAlertTargetInput(val.toFixed(2));
+                          setAlertCondition(pct >= 0 ? 'ABOVE' : 'BELOW');
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer border ${
+                          pct >= 0
+                            ? 'border-emerald-500/40 text-emerald-500 dark:text-emerald-400 hover:bg-emerald-500/15'
+                            : 'border-red-500/40 text-red-500 dark:text-red-400 hover:bg-red-500/15'
+                        }`}
+                      >
+                        {pct > 0 ? `+${pct}%` : `${pct}%`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  value={alertTargetInput}
+                  onChange={e => handleAlertTargetChange(e.target.value)}
+                  placeholder="e.g. 230.00"
+                  step="0.01"
+                  min="0.01"
+                  className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${
+                    theme === 'dark' ? 'border-amber-500/40 bg-[#050b14] text-white' : 'border-amber-500/50 bg-slate-50 text-slate-900'
+                  }`}
+                  required
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full mt-2 py-2.5 bg-gradient-to-r from-amber-500 to-emerald-500 hover:opacity-90 font-bold text-slate-950 rounded-xl text-xs transition cursor-pointer shadow-lg"
+              >
+                Set Price Alert 🔔
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Add Company Modal */}
       {showAddCompanyModal && (
